@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         MissAV Plus (字幕修复增强版) — 抢跑竞速/机翻识别/原生双轨/AI滑窗秒译
 // @namespace    http://tampermonkey.net/
-// @version      3.13.0-subfix.15
+// @version      3.13.0-subfix.16
 // @description  基于 MissAV Plus 3.13.0 (MIT) 打造纯免费极致版字幕引擎：抢跑流式竞速 + 并发 Top8 横向 PK + 正文指纹去重 + 8维机翻/水词/复读/中假残渣识别 + 单条广告清洗 + 双语仅显中文 + 迅雷语言/ASS/SSA/VTT/多文件ZIP全解析 + FC2多变体检索 + 安卓原生TextTrack全屏画中画双轨 + 分版本偏移 + 视频流CDN嗅探与Clash分流复制 + 切线路断流自动续播 + 可选云端AI滑窗精翻。
 // @license      MIT
 // @icon         https://missav.ai/img/favicon.png
@@ -7747,44 +7747,82 @@
 	}
 	var MOBILE_DOWNLOADER_TARGETS = [
 		{
-			id: "1dm_plus",
-			label: "1DM+",
-			pkg: "idm.internet.download.manager.plus"
+			id: "1dm_any",
+			label: "1DM 通用",
+			pkg: "",
+			mode: "1dm"
 		},
 		{
 			id: "1dm",
 			label: "1DM",
-			pkg: "idm.internet.download.manager"
+			pkg: "idm.internet.download.manager",
+			mode: "1dm"
+		},
+		{
+			id: "1dm_plus",
+			label: "1DM+",
+			pkg: "idm.internet.download.manager.plus",
+			mode: "1dm"
+		},
+		{
+			id: "1dm_lite",
+			label: "1DM Lite",
+			pkg: "idm.internet.download.manager.adm.lite",
+			mode: "1dm"
 		},
 		{
 			id: "adm",
 			label: "ADM",
-			pkg: "com.dv.adm"
+			pkg: "com.dv.adm",
+			mode: "adm"
 		},
 		{
 			id: "auto",
 			label: "系统选择",
-			pkg: ""
+			pkg: "",
+			mode: "system"
 		}
 	];
 	function getMobileDownloaderTargetInfo(targetId) {
-		return MOBILE_DOWNLOADER_TARGETS.find((item) => item.id === targetId) || MOBILE_DOWNLOADER_TARGETS[MOBILE_DOWNLOADER_TARGETS.length - 1];
+		return MOBILE_DOWNLOADER_TARGETS.find((item) => item.id === targetId) || MOBILE_DOWNLOADER_TARGETS[0];
 	}
-	function buildAndroidDownloaderIntent(streamUrl, fileName = "video.ts", kind = "hls", targetId = "auto", referer = "") {
+	function buildAndroidDownloaderIntent(streamUrl, fileName = "video.mp4", kind = "hls", targetId = "1dm_any", referer = "", userAgent = "") {
 		const raw = String(streamUrl || "").trim();
 		if (!/^https?:\/\//i.test(raw)) return "";
-		const scheme = /^https:/i.test(raw) ? "https" : "http";
-		const noScheme = raw.replace(/^https?:\/\//i, "");
+		const cleanUrl = raw.split("#")[0];
+		const scheme = /^https:/i.test(cleanUrl) ? "https" : "http";
+		const noScheme = cleanUrl.replace(/^https?:\/\//i, "");
 		const target = getMobileDownloaderTargetInfo(targetId);
+		const ua = userAgent || (typeof navigator !== "undefined" ? navigator.userAgent || "" : "");
+		if (target.mode === "1dm") {
+			const parts = ["scheme=idmdownload"];
+			if (target.pkg) parts.push(`package=${target.pkg}`);
+			if (fileName) {
+				const encName = encodeURIComponent(fileName);
+				parts.push(`S.title=${encName}`, `S.extra_filename=${encName}`);
+			}
+			if (referer) parts.push(`S.extra_referer=${encodeURIComponent(referer)}`);
+			if (ua) parts.push(`S.extra_useragent=${encodeURIComponent(ua)}`);
+			return `intent:${cleanUrl}#Intent;${parts.join(";")};end`;
+		}
+		if (target.mode === "adm") {
+			const parts = [
+				"package=com.dv.adm",
+				"component=com.dv.adm/com.dv.get.AEditor",
+				`S.android.intent.extra.TEXT=${encodeURIComponent(cleanUrl)}`
+			];
+			if (fileName) parts.push(`S.com.android.extra.filename=${encodeURIComponent(fileName)}`);
+			if (referer) parts.push(`S.extra_referer=${encodeURIComponent(referer)}`);
+			return `intent://#Intent;${parts.join(";")};end`;
+		}
 		const mime = kind === "mp4" ? "video/mp4" : "application/vnd.apple.mpegurl";
 		const parts = [
 			`scheme=${scheme}`,
-			"action=android.intent.action.VIEW"
+			"action=android.intent.action.VIEW",
+			`type=${mime}`
 		];
-		if (target.pkg) parts.push(`package=${target.pkg}`);
-		else parts.push(`type=${mime}`);
 		if (fileName) parts.push(`S.title=${encodeURIComponent(fileName)}`);
-		if (referer) parts.push(`S.referer=${encodeURIComponent(referer)}`);
+		if (referer) parts.push(`S.extra_referer=${encodeURIComponent(referer)}`);
 		return `intent://${noScheme}#Intent;${parts.join(";")};end`;
 	}
 	function buildFfmpegMuxCommand(baseName, m3u8Url, srtFileName, hardBurn = false) {
@@ -21729,12 +21767,44 @@
 				} catch {}
 			}
 			const isAndroidMobile = isAndroidMobileUa();
-			const mobileDownloaderTarget = ref(getMobileDownloaderTargetInfo(storageGet("missavMobileDownloaderTarget", "auto")).id);
+			const mobileDownloaderTarget = ref(getMobileDownloaderTargetInfo(storageGet("missavMobileDownloaderTarget", "1dm_any")).id);
 			let mobileAutoResniffTimer = null;
 			function setMobileDownloaderTarget(targetId) {
 				const info = getMobileDownloaderTargetInfo(targetId);
 				mobileDownloaderTarget.value = info.id;
 				storageSet("missavMobileDownloaderTarget", info.id);
+			}
+			function getMobileExternalIntentUrl(streamItem) {
+				if (!streamItem || !isAndroidMobile) return "";
+				const baseName = getDownloadBaseName(streamItem);
+				const referer = typeof location !== "undefined" && /^https?:/i.test(location.origin) ? `${location.origin}/` : "";
+				const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+				return buildAndroidDownloaderIntent(streamItem.url, `${baseName}.mp4`, streamItem.kind, mobileDownloaderTarget.value, referer, ua);
+			}
+			function onMobileExternalLinkClick(streamItem) {
+				if (!streamItem) return;
+				const targetInfo = getMobileDownloaderTargetInfo(mobileDownloaderTarget.value);
+				const referer = typeof location !== "undefined" && /^https?:/i.test(location.origin) ? `${location.origin}/` : "";
+				copyTextSafe(streamItem.url).catch(() => {});
+				const tip = `已调用「${targetInfo.label}」下载 ${formatMobileQualityLabel(streamItem)}（已自动携带防盗链 Referer；若 Via 拦住跳转，请在 Via 设置开启「允许拉起外部应用」，或点底部「复制本页给1DM浏览器」）。${referer ? `手动粘贴到 1DM 时 Referer 填 ${referer}` : ""}`;
+				mobileDownloadNotice.value = tip;
+				toast(`已尝试唤起「${targetInfo.label}」（已附带防盗链 Referer）`);
+			}
+			async function copyDownloadReferer() {
+				const referer = typeof location !== "undefined" && /^https?:/i.test(location.origin) ? `${location.origin}/` : "";
+				if (!referer) return;
+				const ok = await copyTextSafe(referer);
+				const tip = ok ? `已复制防盗链 Referer（${referer}）：在 1DM 添加链接时展开「高级/请求头」填入 Referer 即可避免 403` : "复制失败";
+				mobileDownloadNotice.value = tip;
+				toast(tip);
+			}
+			async function copyPageUrlFor1dmBrowser() {
+				const pageUrl = typeof location !== "undefined" ? location.href : "";
+				if (!pageUrl) return;
+				const ok = await copyTextSafe(pageUrl);
+				const tip = ok ? "已复制本视频网页链接：打开 1DM 内置浏览器粘贴访问并播放 1 秒，点右上角抓包图标即可自动带防盗链选清晰度下载" : "复制失败";
+				mobileDownloadNotice.value = tip;
+				toast(tip);
 			}
 			function clearMobileAutoResniff() {
 				if (mobileAutoResniffTimer !== null) {
@@ -21763,13 +21833,19 @@
 				if (h >= 700 && h < 1000 && hlsList.length >= 2) return "推荐";
 				return "HLS";
 			}
-			function handleMobilePrimaryDownload(streamItem) {
+			function handleMobilePrimaryDownload(streamItem, event) {
 				if (!streamItem) return;
 				if (streamItem.kind === "mp4") {
 					startMobileMp4Download(streamItem);
 					return;
 				}
 				if (isAndroidMobile) {
+					const card = event?.currentTarget instanceof HTMLElement ? event.currentTarget.closest(".mv-dl-res-card") : null;
+					const nativeLink = card?.querySelector("a.mv-dl-primary-cta");
+					if (nativeLink instanceof HTMLAnchorElement && nativeLink.href) {
+						nativeLink.click();
+						return;
+					}
 					launchExternalDownloader(streamItem);
 					return;
 				}
@@ -21777,26 +21853,26 @@
 			}
 			async function copyStreamDirectUrl(streamItem) {
 				const ok = await copyTextSafe(streamItem.url);
-				toast(ok ? `已复制 ${streamItem.label || "视频"} 直链（可粘贴到 1DM / ADM / N_m3u8DL-RE）` : "复制失败");
+				const referer = typeof location !== "undefined" && /^https?:/i.test(location.origin) ? `${location.origin}/` : "";
+				const tip = ok ? `已复制 ${streamItem.label || "视频"} 直链${referer ? `（注意：MissAV 有防盗链，手动粘贴到 1DM 需把 Referer 设为 ${referer}，或点底部「复制本页给1DM浏览器」）` : ""}` : "复制失败";
+				if (isMobileDevice) mobileDownloadNotice.value = tip;
+				toast(tip);
 			}
 			function launchExternalDownloader(streamItem) {
 				const baseName = getDownloadBaseName(streamItem);
 				const ext = streamItem.kind === "mp4" ? "mp4" : "mp4";
 				const targetInfo = getMobileDownloaderTargetInfo(mobileDownloaderTarget.value);
 				const referer = typeof location !== "undefined" && /^https?:/i.test(location.origin) ? `${location.origin}/` : "";
+				const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
 				if (isAndroidMobileUa()) {
-					const intentUrl = buildAndroidDownloaderIntent(streamItem.url, `${baseName}.${ext}`, streamItem.kind, targetInfo.id, referer);
+					const intentUrl = buildAndroidDownloaderIntent(streamItem.url, `${baseName}.${ext}`, streamItem.kind, targetInfo.id, referer, ua);
 					if (intentUrl) {
 						const a = document.createElement("a");
 						a.href = intentUrl;
-						a.style.display = "none";
 						document.body.appendChild(a);
 						a.click();
 						setTimeout(() => a.remove(), 400);
-						copyTextSafe(streamItem.url).catch(() => {});
-						const tip = `已发送 ${formatMobileQualityLabel(streamItem)} 到「${targetInfo.label}」（直链已同步复制；若未自动跳转请确认已安装对应 App 或切换「系统选择」）`;
-						mobileDownloadNotice.value = tip;
-						toast(tip);
+						onMobileExternalLinkClick(streamItem);
 						return;
 					}
 				}
@@ -23376,7 +23452,7 @@
 								}, [
 									createBaseVNode("div", {
 										class: isMobileDevice ? "mv-dl-row-top mv-dl-res-head" : "mv-dl-row-top",
-										onClick: isMobileDevice ? ($event) => handleMobilePrimaryDownload(item) : void 0
+										onClick: isMobileDevice ? ($event) => handleMobilePrimaryDownload(item, $event) : void 0
 									}, [
 										createBaseVNode("span", { class: "mv-dl-badge" }, [
 											createBaseVNode("span", null, toDisplayString(isMobileDevice ? formatMobileQualityLabel(item) : `${item.label}${item.resolution && item.resolution !== item.label ? ` (${item.resolution})` : ""}`), 1),
@@ -23397,13 +23473,18 @@
 											type: "button",
 											class: "is-primary",
 											onClick: ($event) => submitToLocalDownloader(item)
-										}, toDisplayString(unref(cues).length ? "⚡ 高速队列下载 + 自动焊字幕" : "⚡ 加入本地高速队列"), 9, ["onClick"])) : isMobileDevice ? (openBlock(), createElementBlock("button", {
+										}, toDisplayString(unref(cues).length ? "⚡ 高速队列下载 + 自动焊字幕" : "⚡ 加入本地高速队列"), 9, ["onClick"])) : isMobileDevice && isAndroidMobile && item.kind === "hls" ? (openBlock(), createElementBlock("a", {
+											key: "android-hls-intent",
+											class: "is-primary mv-dl-primary-cta",
+											href: getMobileExternalIntentUrl(item),
+											onClick: ($event) => onMobileExternalLinkClick(item)
+										}, toDisplayString(`去 ${getMobileDownloaderTargetInfo(mobileDownloaderTarget.value).label} 下载`), 9, ["href", "onClick"])) : isMobileDevice ? (openBlock(), createElementBlock("button", {
 											key: 1,
 											type: "button",
 											class: "is-primary mv-dl-primary-cta",
-											disabled: item.kind === "mp4" ? mobileMp4Jobs.has(item.url) : !isAndroidMobile && downloading.value,
-											onClick: ($event) => handleMobilePrimaryDownload(item)
-										}, toDisplayString(item.kind === "mp4" ? mobileMp4Mode(getDirectMp4Url(item.url)) === "open" ? "打开 MP4" : "下载 MP4" : isAndroidMobile ? `去 ${getMobileDownloaderTargetInfo(mobileDownloaderTarget.value).label} 下载` : "网页合并后保存"), 9, ["disabled", "onClick"])) : (openBlock(), createElementBlock("button", {
+											disabled: item.kind === "mp4" ? mobileMp4Jobs.has(item.url) : downloading.value,
+											onClick: ($event) => handleMobilePrimaryDownload(item, $event)
+										}, toDisplayString(item.kind === "mp4" ? mobileMp4Mode(getDirectMp4Url(item.url)) === "open" ? "打开 MP4" : "下载 MP4" : "网页合并后保存"), 9, ["disabled", "onClick"])) : (openBlock(), createElementBlock("button", {
 											key: 2,
 											type: "button",
 											class: "is-primary",
@@ -23448,6 +23529,16 @@
 							createBaseVNode("div", { class: "mv-dl-foot" }, [
 								!isMobileDevice ? (openBlock(), createElementBlock("span", { key: 0, class: "mv-dl-meta" }, toDisplayString(detectedMediaHosts.value.length ? `视频流域名：${detectedMediaHosts.value[0].host}` : "视频流域名：待播放识别"), 1)) : createCommentVNode("", true),
 								createBaseVNode("div", { class: "mv-dl-actions" }, [
+									isMobileDevice && isAndroidMobile ? (openBlock(), createElementBlock("button", {
+										key: "copy-page-1dm",
+										type: "button",
+										onClick: _cache[248] || (_cache[248] = ($event) => copyPageUrlFor1dmBrowser())
+									}, "复制本页给1DM浏览器")) : createCommentVNode("", true),
+									isMobileDevice && isAndroidMobile ? (openBlock(), createElementBlock("button", {
+										key: "copy-referer-1dm",
+										type: "button",
+										onClick: _cache[249] || (_cache[249] = ($event) => copyDownloadReferer())
+									}, "复制防盗链 Referer")) : createCommentVNode("", true),
 									createBaseVNode("button", {
 										type: "button",
 										disabled: !unref(cues).length,
@@ -27840,6 +27931,18 @@
   grid-column: 1 / -1;
   width: 100%;
 }
+.mv-dl-mobile .mv-dl-res-card .mv-dl-actions a.mv-dl-primary-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px !important;
+  padding: 6px 12px !important;
+  background: var(--mv-accent, #3b82f6) !important;
+  border: 1px solid var(--mv-accent, #3b82f6) !important;
+  color: #fff !important;
+  text-decoration: none !important;
+  box-sizing: border-box;
+}
 .mv-dl-mobile .mv-dl-res-card .mv-dl-actions .mv-dl-primary-cta {
   font-size: 14px !important;
   font-weight: 600;
@@ -28049,10 +28152,10 @@ button.mv-mobile-toolbar-toggle:focus-visible {
 	if (typeof document !== "undefined") {
 		const markBuild = () => {
 			if (!document.documentElement) return;
-			document.documentElement.dataset.mvBuild = "3.13.0-subfix.15";
+			document.documentElement.dataset.mvBuild = "3.13.0-subfix.16";
 			if (siteProfile.capabilities.embedded) document.documentElement.classList.add("mv-embedded-player");
 		};
-		console.info("[Plus] build 3.13.0-subfix.15");
+		console.info("[Plus] build 3.13.0-subfix.16");
 		if (document.documentElement) markBuild();
 		else document.addEventListener("DOMContentLoaded", markBuild, { once: true });
 	}
